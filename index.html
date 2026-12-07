@@ -13,14 +13,14 @@
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <!-- Supabase JS SDK -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <!-- QRCode Generator Library -->
-    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+    <!-- HTML5 QR Code Scanner Library -->
+    <script src="https://unpkg.com/html5-qrcode"></script>
 </head>
 <body class="bg-slate-50 min-h-screen font-sans text-slate-800">
     <div id="root"></div>
 
     <script type="text/babel">
-        const { useState, useEffect } = React;
+        const { useState, useEffect, useRef } = React;
 
         const SUPABASE_URL = "https://aicrluoqbwbiraedzqut.supabase.co";
         const SUPABASE_ANON_KEY = "sb_publishable_EpN2tJvYeO5aJFx_xDXPTg_shTpbiZR";
@@ -33,7 +33,7 @@
         }
 
         function App() {
-            const [view, setView] = useState('form'); // 'form' | 'tickets' | 'admin'
+            const [view, setView] = useState('form'); // 'form' | 'tickets' | 'search' | 'admin'
             const [headName, setHeadName] = useState('');
             const [phone, setPhone] = useState('');
             const [wantFamily, setWantFamily] = useState('tidak'); // 'tidak' | 'ya'
@@ -42,11 +42,19 @@
             const [registeredData, setRegisteredData] = useState(null);
             const [errorMsg, setErrorMsg] = useState('');
 
+            // Search ticket state
+            const [searchPhone, setSearchPhone] = useState('');
+            const [searchedTickets, setSearchedTickets] = useState(null);
+            const [searchLoading, setSearchLoading] = useState(false);
+
             // Admin state
             const [adminPass, setAdminPass] = useState('');
             const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
             const [participantsList, setParticipantsList] = useState([]);
             const [searchQuery, setSearchQuery] = useState('');
+            const [scannerActive, setScannerActive] = useState(false);
+            const [scanResultMsg, setScanResultMsg] = useState(null);
+            const html5QrCodeRef = useRef(null);
 
             const handleAddFamilyMember = () => {
                 setFamilyMembers([...familyMembers, '']);
@@ -73,7 +81,28 @@
                 setLoading(true);
 
                 try {
-                    // 1. Insert registration
+                    const namesToCheck = [headName.trim()];
+                    if (wantFamily === 'ya') {
+                        familyMembers.forEach(m => {
+                            if (m.trim()) namesToCheck.push(m.trim());
+                        });
+                    }
+
+                    const { data: existingParts, error: checkError } = await supabaseClient
+                        .from('participants')
+                        .select('name');
+
+                    if (checkError) throw checkError;
+
+                    const existingNamesLower = (existingParts || []).map(p => p.name.toLowerCase());
+                    for (const name of namesToCheck) {
+                        if (existingNamesLower.includes(name.toLowerCase())) {
+                            setErrorMsg(`Nama "${name}" sudah terdaftar sebelumnya! Setiap umat hanya dapat mendaftar sekali.`);
+                            setLoading(false);
+                            return;
+                        }
+                    }
+
                     const { data: regData, error: regError } = await supabaseClient
                         .from('registrations')
                         .insert([{ head_name: headName, neighborhood: 'St. Sisilia', phone: phone }])
@@ -83,8 +112,6 @@
                     if (regError) throw regError;
 
                     const regId = regData.id;
-
-                    // 2. Prepare participants
                     const participantsToInsert = [];
                     
                     const headCode = 'SISILIA-' + Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -131,6 +158,43 @@
                 }
             };
 
+            const handleSearchTicket = async (e) => {
+                e.preventDefault();
+                if (!searchPhone.trim()) return;
+                setSearchLoading(true);
+                setSearchedTickets(null);
+
+                try {
+                    const { data: regData, error: regErr } = await supabaseClient
+                        .from('registrations')
+                        .select('*')
+                        .eq('phone', searchPhone.trim());
+
+                    if (regErr) throw regErr;
+
+                    if (!regData || regData.length === 0) {
+                        setSearchedTickets([]);
+                        setSearchLoading(false);
+                        return;
+                    }
+
+                    const regIds = regData.map(r => r.id);
+                    const { data: partData, error: partErr } = await supabaseClient
+                        .from('participants')
+                        .select('*, registrations(head_name, phone)')
+                        .in('registration_id', regIds);
+
+                    if (partErr) throw partErr;
+
+                    setSearchedTickets(partData || []);
+                } catch (err) {
+                    console.error(err);
+                    alert('Gagal mencari tiket.');
+                } finally {
+                    setSearchLoading(false);
+                }
+            };
+
             const fetchAdminData = async () => {
                 const { data, error } = await supabaseClient
                     .from('participants')
@@ -164,11 +228,90 @@
                 }
             };
 
-            useEffect(() => {
-                if (view === 'admin' && isAdminLoggedIn) {
+            // Check-in by scanned ticket code (Arrival order queue assignment)
+            const handleScanCheckInByCode = async (ticketCode) => {
+                const cleanCode = ticketCode.trim();
+                const target = participantsList.find(p => p.ticket_code === cleanCode);
+
+                if (!target) {
+                    setScanResultMsg({ type: 'error', text: `Kode tiket "${cleanCode}" tidak ditemukan di database!` });
+                    return;
+                }
+
+                if (target.status === 'checked_in') {
+                    setScanResultMsg({ type: 'warning', text: `Umat atas nama "${target.name}" sudah melakukan Check-in sebelumnya (No. Antrian: ${target.queue_number})` });
+                    return;
+                }
+
+                // Hitung nomor antrian berdasarkan urutan kedatangan (check_in terbanyak + 1)
+                const checkedInCount = participantsList.filter(p => p.status === 'checked_in').length;
+                const queueNum = 'A-' + String(checkedInCount + 1).padStart(3, '0');
+
+                const { error } = await supabaseClient
+                    .from('participants')
+                    .update({ 
+                        status: 'checked_in', 
+                        queue_number: queueNum,
+                        checked_in_at: new Date().toISOString()
+                    })
+                    .eq('id', target.id);
+
+                if (error) {
+                    setScanResultMsg({ type: 'error', text: 'Gagal check-in: ' + error.message });
+                } else {
+                    setScanResultMsg({ type: 'success', text: `BERHASIL! ${target.name} tercatat hadir. Nomor Antrian: ${queueNum}` });
                     fetchAdminData();
                 }
+            };
+
+            // Setup QR Scanner
+            useEffect(() => {
+                if (view === 'admin' && isAdminLoggedIn && scannerAvailable()) {
+                    fetchAdminData();
+                }
+                return () => {
+                    stopScanner();
+                };
             }, [view, isAdminLoggedIn]);
+
+            const scannerAvailable = () => typeof Html5Qrcode !== 'undefined';
+
+            const startScanner = () => {
+                setScannerActive(true);
+                setScanResultMsg(null);
+                setTimeout(() => {
+                    if (document.getElementById("reader")) {
+                        const html5QrCode = new Html5Qrcode("reader");
+                        html5QrCodeRef.current = html5QrCode;
+
+                        html5QrCode.start(
+                            { facingMode: "environment" },
+                            { fps: 10, qrbox: { width: 250, height: 250 } },
+                            (decodedText) => {
+                                handleScanCheckInByCode(decodedText);
+                                stopScanner();
+                            },
+                            (errorMessage) => {
+                                // scanning error ignore
+                            }
+                        ).catch(err => {
+                            console.error("Scanner start error:", err);
+                            setScanResultMsg({ type: 'error', text: 'Gagal membuka kamera. Pastikan izin kamera diizinkan.' });
+                            setScannerActive(false);
+                        });
+                    }
+                }, 300);
+            };
+
+            const stopScanner = () => {
+                if (html5QrCodeRef.current) {
+                    html5QrCodeRef.current.stop().then(() => {
+                        html5QrCodeRef.current.clear();
+                        html5QrCodeRef.current = null;
+                    }).catch(err => console.error(err));
+                }
+                setScannerActive(false);
+            };
 
             return (
                 <div className="max-w-2xl mx-auto p-4 sm:p-6">
@@ -176,12 +319,15 @@
                         <span className="bg-amber-100 text-amber-800 text-xs font-semibold px-3 py-1 rounded-full uppercase tracking-wider">Lingkungan St. Sisilia</span>
                         <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 mt-2">Pendaftaran Pengakuan Dosa</h1>
                         <p className="text-sm text-slate-500 mt-1">Kamis, 10 Desember • Jadwal Sakramen Tobat</p>
-                        <div className="flex justify-center gap-4 mt-4">
-                            <button onClick={() => setView('form')} className={`text-sm px-4 py-2 rounded-lg font-medium transition ${view === 'form' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Form Pendaftaran</button>
-                            <button onClick={() => setView('admin')} className={`text-sm px-4 py-2 rounded-lg font-medium transition ${view === 'admin' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Panel Petugas</button>
+                        
+                        <div className="flex flex-wrap justify-center gap-2 mt-4">
+                            <button onClick={() => { stopScanner(); setView('form'); }} className={`text-xs sm:text-sm px-3.5 py-2 rounded-lg font-medium transition ${view === 'form' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Form Pendaftaran</button>
+                            <button onClick={() => { stopScanner(); setView('search'); }} className={`text-xs sm:text-sm px-3.5 py-2 rounded-lg font-medium transition ${view === 'search' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Cari Tiket Saya</button>
+                            <button onClick={() => setView('admin')} className={`text-xs sm:text-sm px-3.5 py-2 rounded-lg font-medium transition ${view === 'admin' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Panel Petugas & Scan</button>
                         </div>
                     </header>
 
+                    {/* VIEW 1: FORM PENDAFTARAN */}
                     {view === 'form' && (
                         <div className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100">
                             <h2 className="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
@@ -214,7 +360,7 @@
                                         type="tel" 
                                         value={phone} 
                                         onChange={(e) => setPhone(e.target.value)} 
-                                        placeholder="cth: 081234567890" 
+                                        placeholder="cth: 081234567890 (boleh sama untuk anak)" 
                                         className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
                                         required
                                     />
@@ -266,6 +412,7 @@
                         </div>
                     )}
 
+                    {/* VIEW 2: TIKET & QR CODES */}
                     {view === 'tickets' && registeredData && (
                         <div className="space-y-4">
                             <div className="bg-emerald-50 border border-emerald-100 p-4 rounded-2xl text-center">
@@ -280,7 +427,11 @@
                                     <p className="text-xs text-slate-500 mb-4">Kode Tiket: <span className="font-mono font-bold text-indigo-600">{p.ticket_code}</span></p>
                                     
                                     <div className="bg-white p-3 border-2 border-slate-100 rounded-2xl shadow-inner mb-3">
-                                        <QRCodeCanvas value={p.ticket_code} size={180} />
+                                        <img 
+                                            src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(p.ticket_code)}`} 
+                                            alt={`QR Code ${p.ticket_code}`} 
+                                            className="w-44 h-44 mx-auto rounded-xl"
+                                        />
                                     </div>
                                     <p className="text-xs text-slate-400">Tunjukkan QR Code ini ke petugas gereja saat hari-H</p>
                                 </div>
@@ -292,6 +443,54 @@
                         </div>
                     )}
 
+                    {/* VIEW 3: CARI TIKET SAYA */}
+                    {view === 'search' && (
+                        <div className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100 space-y-4">
+                            <h2 className="text-lg font-semibold text-slate-800">Cari QR Code / Tiket Saya</h2>
+                            <p className="text-xs text-slate-500">Masukkan No WhatsApp yang Anda gunakan saat mendaftar sebelumnya untuk memunculkan kembali QR Code Anda.</p>
+
+                            <form onSubmit={handleSearchTicket} className="flex gap-2">
+                                <input 
+                                    type="tel" 
+                                    value={searchPhone} 
+                                    onChange={(e) => setSearchPhone(e.target.value)} 
+                                    placeholder="Masukkan No WhatsApp..." 
+                                    className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    required
+                                />
+                                <button type="submit" disabled={searchLoading} className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-semibold text-sm transition">
+                                    {searchLoading ? 'Mencari...' : 'Cari'}
+                                </button>
+                            </form>
+
+                            {searchedTickets !== null && (
+                                <div className="space-y-4 pt-4">
+                                    {searchedTickets.length === 0 ? (
+                                        <p className="text-sm text-slate-500 text-center py-4">Tidak ada data pendaftaran ditemukan untuk No WhatsApp tersebut.</p>
+                                    ) : (
+                                        searchedTickets.map(p => (
+                                            <div key={p.id} className="bg-slate-50 border border-slate-100 rounded-2xl p-5 text-center flex flex-col items-center">
+                                                <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">{p.is_head ? 'Pendaftar Utama' : 'Anggota Keluarga'}</span>
+                                                <h4 className="text-xl font-bold text-slate-900">{p.name}</h4>
+                                                <p className="text-xs text-slate-500 mb-2">Kode Tiket: <span className="font-mono font-bold text-indigo-600">{p.ticket_code}</span></p>
+                                                <p className="text-xs mb-3">Status: <span className={`font-semibold px-2 py-0.5 rounded ${p.status === 'checked_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{p.status === 'checked_in' ? `Hadir (No. Antrian: ${p.queue_number})` : 'Belum Hadir'}</span></p>
+                                                
+                                                <div className="bg-white p-3 border border-slate-200 rounded-2xl shadow-inner mb-2">
+                                                    <img 
+                                                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(p.ticket_code)}`} 
+                                                        alt={`QR Code ${p.ticket_code}`} 
+                                                        className="w-40 h-40 mx-auto rounded-lg"
+                                                    />
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* VIEW 4: PANEL PETUGAS & SCANNER */}
                     {view === 'admin' && (
                         <div className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100">
                             {!isAdminLoggedIn ? (
@@ -320,19 +519,50 @@
                             ) : (
                                 <div className="space-y-4">
                                     <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-                                        <h3 className="font-bold text-slate-800">Daftar Umat Hadir & Antrian</h3>
-                                        <button onClick={fetchAdminData} className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg font-medium">Refresh Data</button>
+                                        <div>
+                                            <h3 className="font-bold text-slate-800">Panel Scanner & Check-In Petugas</h3>
+                                            <p className="text-xs text-slate-500">Scan QR Code umat untuk generate nomor antrian sesuai urutan hadir.</p>
+                                        </div>
+                                        <button onClick={fetchAdminData} className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg font-medium">Refresh</button>
+                                    </div>
+
+                                    {/* Scanner Section */}
+                                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-center space-y-3">
+                                        {!scannerActive ? (
+                                            <button 
+                                                onClick={startScanner}
+                                                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-3 rounded-xl text-sm shadow-sm transition flex items-center justify-center gap-2"
+                                            >
+                                                📷 Buka Kamera Scanner QR Code
+                                            </button>
+                                        ) : (
+                                            <div>
+                                                <div id="reader" className="w-full max-w-sm mx-auto mb-2 overflow-hidden rounded-lg"></div>
+                                                <button 
+                                                    onClick={stopScanner}
+                                                    className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-xl text-xs font-semibold"
+                                                >
+                                                    Tutup Kamera Scanner
+                                                </button>
+                                            </div>
+                                        )}
+
+                                        {scanResultMsg && (
+                                            <div className={`p-3 rounded-xl text-sm font-medium ${scanResultMsg.type === 'success' ? 'bg-emerald-100 text-emerald-800' : scanResultMsg.type === 'warning' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'}`}>
+                                                {scanResultMsg.text}
+                                            </div>
+                                        )}
                                     </div>
 
                                     <input 
                                         type="text" 
                                         value={searchQuery} 
                                         onChange={(e) => setSearchQuery(e.target.value)} 
-                                        placeholder="Cari nama umat atau kode tiket..." 
+                                        placeholder="Cari manual nama umat atau kode tiket..." 
                                         className="w-full px-4 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                                     />
 
-                                    <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                                    <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
                                         {participantsList
                                             .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.ticket_code.toLowerCase().includes(searchQuery.toLowerCase()))
                                             .map(p => (
@@ -342,7 +572,7 @@
                                                         <p className="text-xs text-slate-500">Kode: <span className="font-mono text-indigo-600">{p.ticket_code}</span> | Pendaftar: {p.registrations?.head_name}</p>
                                                         {p.queue_number && <span className="inline-block mt-1 bg-amber-100 text-amber-800 text-xs font-bold px-2 py-0.5 rounded">Antrian: {p.queue_number}</span>}
                                                     </div>
-                                                    <button 
+                                                <button 
                                                         onClick={() => handleCheckIn(p.id, p.status)}
                                                         className={`text-xs px-3 py-2 rounded-xl font-medium transition ${p.status === 'checked_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
                                                     >
@@ -356,16 +586,6 @@
                         </div>
                     )}
                 </div>
-            );
-        }
-
-        function QRCodeCanvas({ value, size }) {
-            return (
-                <img 
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(value)}`} 
-                    alt={`QR Code ${value}`} 
-                    className="w-44 h-44 mx-auto rounded-xl"
-                />
             );
         }
 
