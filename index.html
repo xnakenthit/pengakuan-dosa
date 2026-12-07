@@ -360,23 +360,13 @@
         }
 
         function QRCodeCanvas({ value, size }) {
-            const canvasRef = React.useRef();
-
-            React.useEffect(() => {
-                if (canvasRef.current && value) {
-                    try {
-                        if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
-                            window.QRCode.toCanvas(canvasRef.current, value, { width: size, margin: 2 }, function (error) {
-                                if (error) console.error(error);
-                            });
-                        }
-                    } catch (e) {
-                        console.error("QR render error", e);
-                    }
-                }
-            }, [value, size]);
-
-            return <canvas ref={canvasRef} />;
+            return (
+                <img 
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(value)}`} 
+                    alt={`QR Code ${value}`} 
+                    className="w-44 h-44 mx-auto rounded-xl"
+                />
+            );
         }
 
         ReactDOM.render(<App />, document.getElementById('root'));
