@@ -228,7 +228,29 @@
                 }
             };
 
-            // Check-in by scanned ticket code (Arrival order queue assignment)
+            const handleDeleteParticipant = async (participantId) => {
+                if (!confirm("Hapus peserta ini dari daftar?")) return;
+                const { error } = await supabaseClient.from('participants').delete().eq('id', participantId);
+                if (!error) {
+                    fetchAdminData();
+                } else {
+                    alert('Gagal menghapus: ' + error.message);
+                }
+            };
+
+            const handleClearAllData = async () => {
+                if (!confirm("PERINGATAN: Semua data pendaftaran dan antrian akan dihapus permanen! Lanjutkan?")) return;
+                try {
+                    const { error: err1 } = await supabaseClient.from('participants').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+                    const { error: err2 } = await supabaseClient.from('registrations').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+                    if (err1 || err2) throw (err1 || err2);
+                    alert('Semua data berhasil dihapus dan direset.');
+                    fetchAdminData();
+                } catch (e) {
+                    alert('Gagal menghapus data: ' + e.message);
+                }
+            };
+
             const handleScanCheckInByCode = async (ticketCode) => {
                 const cleanCode = ticketCode.trim();
                 const target = participantsList.find(p => p.ticket_code === cleanCode);
@@ -243,7 +265,6 @@
                     return;
                 }
 
-                // Hitung nomor antrian berdasarkan urutan kedatangan (check_in terbanyak + 1)
                 const checkedInCount = participantsList.filter(p => p.status === 'checked_in').length;
                 const queueNum = 'A-' + String(checkedInCount + 1).padStart(3, '0');
 
@@ -264,7 +285,6 @@
                 }
             };
 
-            // Setup QR Scanner
             useEffect(() => {
                 if (view === 'admin' && isAdminLoggedIn && scannerAvailable()) {
                     fetchAdminData();
@@ -291,9 +311,7 @@
                                 handleScanCheckInByCode(decodedText);
                                 stopScanner();
                             },
-                            (errorMessage) => {
-                                // scanning error ignore
-                            }
+                            (errorMessage) => {}
                         ).catch(err => {
                             console.error("Scanner start error:", err);
                             setScanResultMsg({ type: 'error', text: 'Gagal membuka kamera. Pastikan izin kamera diizinkan.' });
@@ -521,9 +539,12 @@
                                     <div className="flex justify-between items-center pb-3 border-b border-slate-100">
                                         <div>
                                             <h3 className="font-bold text-slate-800">Panel Scanner & Check-In Petugas</h3>
-                                            <p className="text-xs text-slate-500">Scan QR Code umat untuk generate nomor antrian sesuai urutan hadir.</p>
+                                            <p className="text-xs text-slate-500">Scan QR Code umat atau kelola data pendaftaran.</p>
                                         </div>
-                                        <button onClick={fetchAdminData} className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg font-medium">Refresh</button>
+                                        <div className="flex gap-2">
+                                            <button onClick={fetchAdminData} className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg font-medium">Refresh</button>
+                                            <button onClick={handleClearAllData} className="text-xs bg-red-50 text-red-600 px-3 py-1.5 rounded-lg font-medium hover:bg-red-100">Reset/Hapus Semua</button>
+                                        </div>
                                     </div>
 
                                     {/* Scanner Section */}
@@ -572,12 +593,21 @@
                                                         <p className="text-xs text-slate-500">Kode: <span className="font-mono text-indigo-600">{p.ticket_code}</span> | Pendaftar: {p.registrations?.head_name}</p>
                                                         {p.queue_number && <span className="inline-block mt-1 bg-amber-100 text-amber-800 text-xs font-bold px-2 py-0.5 rounded">Antrian: {p.queue_number}</span>}
                                                     </div>
-                                                <button 
-                                                        onClick={() => handleCheckIn(p.id, p.status)}
-                                                        className={`text-xs px-3 py-2 rounded-xl font-medium transition ${p.status === 'checked_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-                                                    >
-                                                        {p.status === 'checked_in' ? 'Hadir (Check-in)' : 'Belum Hadir'}
-                                                    </button>
+                                                    <div className="flex items-center gap-2">
+                                                        <button 
+                                                            onClick={() => handleCheckIn(p.id, p.status)}
+                                                            className={`text-xs px-3 py-2 rounded-xl font-medium transition ${p.status === 'checked_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                                                        >
+                                                            {p.status === 'checked_in' ? 'Hadir' : 'Belum Hadir'}
+                                                        </button>
+                                                        <button 
+                                                            onClick={() => handleDeleteParticipant(p.id)}
+                                                            className="text-xs px-2 py-2 text-red-600 hover:bg-red-50 rounded-xl font-medium"
+                                                            title="Hapus peserta"
+                                                        >
+                                                            🗑️
+                                                        </button>
+                                                    </div>
                                                 </div>
                                             ))}
                                     </div>
