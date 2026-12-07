@@ -120,12 +120,12 @@
 
                     setRegisteredData({
                         registration: regData,
-                        participants: partData
+                        participants: partData || []
                     });
                     setView('tickets');
                 } catch (err) {
                     console.error(err);
-                    setErrorMsg('Gagal menyimpan pendaftaran: ' + (err.message || 'Periksa tabel Supabase sudah dibuat.'));
+                    setErrorMsg('Gagal menyimpan pendaftaran: ' + (err.message || 'Terjadi kesalahan sistem.'));
                 } finally {
                     setLoading(false);
                 }
@@ -273,8 +273,8 @@
                                 <p className="text-xs text-emerald-600 mt-0.5">Silakan screenshot atau simpan QR Code di bawah ini untuk ditunjukkan kepada petugas saat hadir.</p>
                             </div>
 
-                            {registeredData.participants.map((p, idx) => (
-                                <div key={p.id} className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100 text-center flex flex-col items-center">
+                            {registeredData.participants && registeredData.participants.map((p, idx) => (
+                                <div key={p.id || idx} className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100 text-center flex flex-col items-center">
                                     <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">{p.is_head ? 'Pendaftar Utama' : 'Anggota Keluarga'}</span>
                                     <h4 className="text-xl font-bold text-slate-900">{p.name}</h4>
                                     <p className="text-xs text-slate-500 mb-4">Kode Tiket: <span className="font-mono font-bold text-indigo-600">{p.ticket_code}</span></p>
@@ -364,9 +364,15 @@
 
             React.useEffect(() => {
                 if (canvasRef.current && value) {
-                    QRCode.toCanvas(canvasRef.current, value, { width: size, margin: 2 }, function (error) {
-                        if (error) console.error(error);
-                    });
+                    try {
+                        if (window.QRCode && typeof window.QRCode.toCanvas === 'function') {
+                            window.QRCode.toCanvas(canvasRef.current, value, { width: size, margin: 2 }, function (error) {
+                                if (error) console.error(error);
+                            });
+                        }
+                    } catch (e) {
+                        console.error("QR render error", e);
+                    }
                 }
             }, [value, size]);
 
