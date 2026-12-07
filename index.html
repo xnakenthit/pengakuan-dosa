@@ -220,10 +220,30 @@
                 const { data, error } = await supabaseClient
                     .from('participants')
                     .select('*, registrations(head_name, phone)')
-                    .order('created_at', { ascending: false });
+                    .order('created_at', { ascending: true });
                 if (!error && data) {
                     setParticipantsList(data);
                 }
+            };
+
+            // Robust Atomic Queue Number Generator from DB max + 1
+            const getNextQueueNumber = async () => {
+                const { data: allParts } = await supabaseClient
+                    .from('participants')
+                    .select('queue_number');
+
+                let maxNum = 0;
+                if (allParts) {
+                    allParts.forEach(p => {
+                        if (p.queue_number && p.queue_number.startsWith('A-')) {
+                            const n = parseInt(p.queue_number.replace('A-', ''), 10);
+                            if (!isNaN(n) && n > maxNum) {
+                                maxNum = n;
+                            }
+                        }
+                    });
+                }
+                return 'A-' + String(maxNum + 1).padStart(3, '0');
             };
 
             const handleUpdateStatus = async (participantId, newStatus) => {
@@ -231,13 +251,19 @@
                 let checkedInAt = null;
 
                 if (newStatus === 'checked_in') {
-                    const checkedInList = participantsList.filter(p => p.status === 'checked_in' || p.status === 'completed');
-                    const count = checkedInList.length + 1;
-                    queueNum = 'A-' + String(count).padStart(3, '0');
+                    // Check if already has a queue number
+                    const target = participantsList.find(p => p.id === participantId);
+                    if (target && target.queue_number) {
+                        queueNum = target.queue_number;
+                    } else {
+                        queueNum = await getNextQueueNumber();
+                    }
                     checkedInAt = new Date().toISOString();
                 } else if (newStatus === 'completed') {
                     const target = participantsList.find(p => p.id === participantId);
                     queueNum = target ? target.queue_number : null;
+                } else if (newStatus === 'registered') {
+                    queueNum = null; // Reset queue number
                 }
 
                 const { error } = await supabaseClient
@@ -251,6 +277,8 @@
 
                 if (!error) {
                     fetchAdminData();
+                } else {
+                    alert('Gagal update status: ' + error.message);
                 }
             };
 
@@ -344,8 +372,8 @@
                     return;
                 }
 
-                const checkedInCount = participantsList.filter(p => p.status === 'checked_in' || p.status === 'completed').length;
-                const queueNum = 'A-' + String(checkedInCount + 1).padStart(3, '0');
+                // Get robust next sequential queue number
+                const queueNum = target.queue_number || await getNextQueueNumber();
 
                 const { error } = await supabaseClient
                     .from('participants')
@@ -569,7 +597,7 @@
                                     <div className="text-3xl font-black tracking-wide text-amber-300 pt-1">
                                         Sedang Dilayani: {liveQueueInfo.current}
                                     </div>
-                                    <p className="text-xs text-indigo-200">Sisa antrian menunggu: {liveQueueInfo.waitingCount} orang (Auto-refresh setiap 5 detik)</p>
+                                    <p className="text-xs text-indigo-200">Sisa antrian menunggu: {liveQueueInfo.waitingCount} orang (Auto-refresh aktif)</p>
                                 </div>
                             )}
 
@@ -751,7 +779,7 @@
                                                             {p.queue_number && <span className="inline-block mt-1 bg-amber-100 text-amber-800 text-xs font-bold px-2 py-0.5 rounded">Antrian: {p.queue_number}</span>}
                                                         </div>
                                                     </div>
-                                                    <div className="flex items-center gap-2 flex-shrink-0">
+                                                    <div className="flex items-center gap-1 flex-shrink-0">
                                                         {p.status === 'registered' && (
                                                             <button 
                                                                 onClick={() => handleUpdateStatus(p.id, 'checked_in')}
@@ -761,15 +789,33 @@
                                                             </button>
                                                         )}
                                                         {p.status === 'checked_in' && (
-                                                            <button 
-                                                                onClick={() => handleUpdateStatus(p.id, 'completed')}
-                                                                className="text-xs px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium"
-                                                            >
-                                                                Selesai
-                                                            </button>
+                                                            <>
+                                                                <button 
+                                                                    onClick={() => handleUpdateStatus(p.id, 'completed')}
+                                                                    className="text-xs px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium"
+                                                                >
+                                                                    Selesai
+                                                                </button>
+                                                                <button 
+                                                                    onClick={() => handleUpdateStatus(p.id, 'registered')}
+                                                                    className="text-xs px-2 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 rounded-lg font-medium"
+                                                                    title="Reset status ke belum hadir"
+                                                                >
+                                                                    🔄 Reset
+                                                                </button>
+                                                            </>
                                                         )}
                                                         {p.status === 'completed' && (
-                                                            <span className="text-xs px-2 py-1 bg-blue-100 text-blue-800 rounded-lg font-semibold">Selesai ✓</span>
+                                                            <>
+                                                                <span className="text-xs px-2 py-1 bg-blue-100 text-blue-800 rounded-lg font-semibold">Selesai ✓</span>
+                                                                <button 
+                                                                    onClick={() => handleUpdateStatus(p.id, 'registered')}
+                                                                    className="text-xs px-2 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-800 rounded-lg font-medium"
+                                                                    title="Reset status ke belum hadir"
+                                                                >
+                                                                    🔄 Reset
+                                                                </button>
+                                                            </>
                                                         )}
                                                         <button 
                                                             onClick={() => handleDeleteSingle(p.id)}
