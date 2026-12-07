@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pendaftaran Pengakuan Dosa - Lingk. St. Sisilia</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Supabase JS SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- QRCode Generator Library -->
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+</head>
+<body class="bg-slate-50 min-h-screen font-sans text-slate-800">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        const SUPABASE_URL = "https://aicrluoqbwbiraedzqut.supabase.co";
+        const SUPABASE_ANON_KEY = "sb_publishable_EpN2tJvYeO5aJFx_xDXPTg_shTpbiZR";
+        
+        let supabaseClient = null;
+        try {
+            supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+        } catch (e) {
+            console.error("Supabase init error:", e);
+        }
+
+        function App() {
+            const [view, setView] = useState('form'); // 'form' | 'tickets' | 'admin'
+            const [headName, setHeadName] = useState('');
+            const [phone, setPhone] = useState('');
+            const [wantFamily, setWantFamily] = useState('tidak'); // 'tidak' | 'ya'
+            const [familyMembers, setFamilyMembers] = useState(['']);
+            const [loading, setLoading] = useState(false);
+            const [registeredData, setRegisteredData] = useState(null);
+            const [errorMsg, setErrorMsg] = useState('');
+
+            // Admin state
+            const [adminPass, setAdminPass] = useState('');
+            const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
+            const [participantsList, setParticipantsList] = useState([]);
+            const [searchQuery, setSearchQuery] = useState('');
+
+            const handleAddFamilyMember = () => {
+                setFamilyMembers([...familyMembers, '']);
+            };
+
+            const handleFamilyMemberChange = (index, value) => {
+                const updated = [...familyMembers];
+                updated[index] = value;
+                setFamilyMembers(updated);
+            };
+
+            const handleRemoveFamilyMember = (index) => {
+                const updated = familyMembers.filter((_, i) => i !== index);
+                setFamilyMembers(updated);
+            };
+
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                if (!headName.trim() || !phone.trim()) {
+                    setErrorMsg('Nama dan No WhatsApp wajib diisi!');
+                    return;
+                }
+                setErrorMsg('');
+                setLoading(true);
+
+                try {
+                    // 1. Insert registration
+                    const { data: regData, error: regError } = await supabaseClient
+                        .from('registrations')
+                        .insert([{ head_name: headName, neighborhood: 'St. Sisilia', phone: phone }])
+                        .select()
+                        .single();
+
+                    if (regError) throw regError;
+
+                    const regId = regData.id;
+
+                    // 2. Prepare participants
+                    const participantsToInsert = [];
+                    
+                    const headCode = 'SISILIA-' + Math.random().toString(36).substring(2, 8).toUpperCase();
+                    participantsToInsert.push({
+                        registration_id: regId,
+                        name: headName,
+                        is_head: true,
+                        ticket_code: headCode,
+                        status: 'registered'
+                    });
+
+                    if (wantFamily === 'ya') {
+                        familyMembers.forEach(member => {
+                            if (member.trim()) {
+                                const memberCode = 'SISILIA-' + Math.random().toString(36).substring(2, 8).toUpperCase();
+                                participantsToInsert.push({
+                                    registration_id: regId,
+                                    name: member.trim(),
+                                    is_head: false,
+                                    ticket_code: memberCode,
+                                    status: 'registered'
+                                });
+                            }
+                        });
+                    }
+
+                    const { data: partData, error: partError } = await supabaseClient
+                        .from('participants')
+                        .insert(participantsToInsert)
+                        .select();
+
+                    if (partError) throw partError;
+
+                    setRegisteredData({
+                        registration: regData,
+                        participants: partData
+                    });
+                    setView('tickets');
+                } catch (err) {
+                    console.error(err);
+                    setErrorMsg('Gagal menyimpan pendaftaran: ' + (err.message || 'Periksa tabel Supabase sudah dibuat.'));
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const fetchAdminData = async () => {
+                const { data, error } = await supabaseClient
+                    .from('participants')
+                    .select('*, registrations(head_name, phone)')
+                    .order('created_at', { ascending: false });
+                if (!error && data) {
+                    setParticipantsList(data);
+                }
+            };
+
+            const handleCheckIn = async (participantId, currentStatus) => {
+                const newStatus = currentStatus === 'checked_in' ? 'registered' : 'checked_in';
+                let queueNum = null;
+
+                if (newStatus === 'checked_in') {
+                    const count = participantsList.filter(p => p.status === 'checked_in').length + 1;
+                    queueNum = 'A-' + String(count).padStart(3, '0');
+                }
+
+                const { error } = await supabaseClient
+                    .from('participants')
+                    .update({ 
+                        status: newStatus, 
+                        queue_number: newStatus === 'checked_in' ? queueNum : null,
+                        checked_in_at: newStatus === 'checked_in' ? new Date().toISOString() : null
+                    })
+                    .eq('id', participantId);
+
+                if (!error) {
+                    fetchAdminData();
+                }
+            };
+
+            useEffect(() => {
+                if (view === 'admin' && isAdminLoggedIn) {
+                    fetchAdminData();
+                }
+            }, [view, isAdminLoggedIn]);
+
+            return (
+                <div className="max-w-2xl mx-auto p-4 sm:p-6">
+                    <header className="text-center bg-white shadow-sm rounded-2xl p-6 mb-6 border border-slate-100">
+                        <span className="bg-amber-100 text-amber-800 text-xs font-semibold px-3 py-1 rounded-full uppercase tracking-wider">Lingkungan St. Sisilia</span>
+                        <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 mt-2">Pendaftaran Pengakuan Dosa</h1>
+                        <p className="text-sm text-slate-500 mt-1">Kamis, 10 Desember • Jadwal Sakramen Tobat</p>
+                        <div className="flex justify-center gap-4 mt-4">
+                            <button onClick={() => setView('form')} className={`text-sm px-4 py-2 rounded-lg font-medium transition ${view === 'form' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Form Pendaftaran</button>
+                            <button onClick={() => setView('admin')} className={`text-sm px-4 py-2 rounded-lg font-medium transition ${view === 'admin' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Panel Petugas</button>
+                        </div>
+                    </header>
+
+                    {view === 'form' && (
+                        <div className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100">
+                            <h2 className="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
+                                <span className="bg-indigo-100 text-indigo-700 w-7 h-7 rounded-full flex items-center justify-center text-sm">1</span>
+                                Data Pendaftar
+                            </h2>
+
+                            {errorMsg && (
+                                <div className="bg-red-50 text-red-700 p-3 rounded-lg text-sm mb-4 border border-red-100">
+                                    {errorMsg}
+                                </div>
+                            )}
+
+                            <form onSubmit={handleSubmit} className="space-y-4">
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-700 mb-1">Nama Lengkap (Kepala Keluarga / Peserta)</label>
+                                    <input 
+                                        type="text" 
+                                        value={headName} 
+                                        onChange={(e) => setHeadName(e.target.value)} 
+                                        placeholder="cth: Bp. Yosef Krismanto" 
+                                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
+                                        required
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-medium text-slate-700 mb-1">No. WhatsApp Aktif</label>
+                                    <input 
+                                        type="tel" 
+                                        value={phone} 
+                                        onChange={(e) => setPhone(e.target.value)} 
+                                        placeholder="cth: 081234567890" 
+                                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
+                                        required
+                                    />
+                                </div>
+
+                                <div className="pt-2">
+                                    <label className="block text-sm font-medium text-slate-700 mb-2">Apakah ingin mendaftarkan anggota keluarga?</label>
+                                    <div className="flex gap-4">
+                                        <label className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border cursor-pointer font-medium text-sm transition ${wantFamily === 'tidak' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600'}`}>
+                                            <input type="radio" name="wantFamily" value="tidak" checked={wantFamily === 'tidak'} onChange={() => setWantFamily('tidak')} className="sr-only" />
+                                            Tidak (Sendiri Saja)
+                                        </label>
+                                        <label className={`flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border cursor-pointer font-medium text-sm transition ${wantFamily === 'ya' ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600'}`}>
+                                            <input type="radio" name="wantFamily" value="ya" checked={wantFamily === 'ya'} onChange={() => setWantFamily('ya')} className="sr-only" />
+                                            Ya, Tambah Anggota Keluarga
+                                        </label>
+                                    </div>
+                                </div>
+
+                                {wantFamily === 'ya' && (
+                                    <div className="space-y-3 pt-2 bg-slate-50 p-4 rounded-xl border border-slate-100">
+                                        <label className="block text-sm font-medium text-slate-700">Daftar Anggota Keluarga</label>
+                                        {familyMembers.map((member, index) => (
+                                            <div key={index} className="flex gap-2">
+                                                <input 
+                                                    type="text" 
+                                                    value={member} 
+                                                    onChange={(e) => handleFamilyMemberChange(index, e.target.value)} 
+                                                    placeholder={`Nama Anggota Keluarga ke-${index + 1}`} 
+                                                    className="flex-1 px-4 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm bg-white"
+                                                />
+                                                {familyMembers.length > 1 && (
+                                                    <button type="button" onClick={() => handleRemoveFamilyMember(index)} className="px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg text-sm font-medium">Hapus</button>
+                                                )}
+                                            </div>
+                                        ))}
+                                        <button type="button" onClick={handleAddFamilyMember} className="text-indigo-600 hover:text-indigo-700 text-sm font-medium pt-1">+ Tambah Nama Lagi</button>
+                                    </div>
+                                )}
+
+                                <button 
+                                    type="submit" 
+                                    disabled={loading}
+                                    className="w-full mt-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-xl shadow-md transition disabled:opacity-50 text-sm"
+                                >
+                                    {loading ? 'Menyimpan Pendaftaran...' : 'Daftar Sekarang & Dapatkan QR Code'}
+                                </button>
+                            </form>
+                        </div>
+                    )}
+
+                    {view === 'tickets' && registeredData && (
+                        <div className="space-y-4">
+                            <div className="bg-emerald-50 border border-emerald-100 p-4 rounded-2xl text-center">
+                                <h3 className="text-lg font-bold text-emerald-800">Pendaftaran Berhasil!</h3>
+                                <p className="text-xs text-emerald-600 mt-0.5">Silakan screenshot atau simpan QR Code di bawah ini untuk ditunjukkan kepada petugas saat hadir.</p>
+                            </div>
+
+                            {registeredData.participants.map((p, idx) => (
+                                <div key={p.id} className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100 text-center flex flex-col items-center">
+                                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1">{p.is_head ? 'Pendaftar Utama' : 'Anggota Keluarga'}</span>
+                                    <h4 className="text-xl font-bold text-slate-900">{p.name}</h4>
+                                    <p className="text-xs text-slate-500 mb-4">Kode Tiket: <span className="font-mono font-bold text-indigo-600">{p.ticket_code}</span></p>
+                                    
+                                    <div className="bg-white p-3 border-2 border-slate-100 rounded-2xl shadow-inner mb-3">
+                                        <QRCodeCanvas value={p.ticket_code} size={180} />
+                                    </div>
+                                    <p className="text-xs text-slate-400">Tunjukkan QR Code ini ke petugas gereja saat hari-H</p>
+                                </div>
+                            ))}
+
+                            <button onClick={() => setView('form')} className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-3 rounded-xl transition text-sm">
+                                &larr; Daftar Lagi / Kembali
+                            </button>
+                        </div>
+                    )}
+
+                    {view === 'admin' && (
+                        <div className="bg-white shadow-sm rounded-2xl p-6 border border-slate-100">
+                            {!isAdminLoggedIn ? (
+                                <div className="space-y-4 max-w-sm mx-auto py-8">
+                                    <h3 className="text-lg font-bold text-slate-800 text-center">Login Petugas Gereja</h3>
+                                    <input 
+                                        type="password" 
+                                        value={adminPass} 
+                                        onChange={(e) => setAdminPass(e.target.value)} 
+                                        placeholder="Masukkan PIN Petugas (cth: 1234)" 
+                                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm text-center"
+                                    />
+                                    <button 
+                                        onClick={() => {
+                                            if (adminPass === '1234' || adminPass === 'stsisilia') {
+                                                setIsAdminLoggedIn(true);
+                                            } else {
+                                                alert('PIN Salah! (Gunakan 1234)');
+                                            }
+                                        }}
+                                        className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-xl text-sm"
+                                    >
+                                        Masuk Panel
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="space-y-4">
+                                    <div className="flex justify-between items-center pb-3 border-b border-slate-100">
+                                        <h3 className="font-bold text-slate-800">Daftar Umat Hadir & Antrian</h3>
+                                        <button onClick={fetchAdminData} className="text-xs bg-indigo-50 text-indigo-600 px-3 py-1.5 rounded-lg font-medium">Refresh Data</button>
+                                    </div>
+
+                                    <input 
+                                        type="text" 
+                                        value={searchQuery} 
+                                        onChange={(e) => setSearchQuery(e.target.value)} 
+                                        placeholder="Cari nama umat atau kode tiket..." 
+                                        className="w-full px-4 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    />
+
+                                    <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                                        {participantsList
+                                            .filter(p => p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.ticket_code.toLowerCase().includes(searchQuery.toLowerCase()))
+                                            .map(p => (
+                                                <div key={p.id} className="py-3 flex items-center justify-between">
+                                                    <div>
+                                                        <h4 className="font-semibold text-sm text-slate-900">{p.name}</h4>
+                                                        <p className="text-xs text-slate-500">Kode: <span className="font-mono text-indigo-600">{p.ticket_code}</span> | Pendaftar: {p.registrations?.head_name}</p>
+                                                        {p.queue_number && <span className="inline-block mt-1 bg-amber-100 text-amber-800 text-xs font-bold px-2 py-0.5 rounded">Antrian: {p.queue_number}</span>}
+                                                    </div>
+                                                    <button 
+                                                        onClick={() => handleCheckIn(p.id, p.status)}
+                                                        className={`text-xs px-3 py-2 rounded-xl font-medium transition ${p.status === 'checked_in' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                                                    >
+                                                        {p.status === 'checked_in' ? 'Hadir (Check-in)' : 'Belum Hadir'}
+                                                    </button>
+                                                </div>
+                                            ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        function QRCodeCanvas({ value, size }) {
+            const canvasRef = React.useRef();
+
+            React.useEffect(() => {
+                if (canvasRef.current && value) {
+                    QRCode.toCanvas(canvasRef.current, value, { width: size, margin: 2 }, function (error) {
+                        if (error) console.error(error);
+                    });
+                }
+            }, [value, size]);
+
+            return <canvas ref={canvasRef} />;
+        }
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
